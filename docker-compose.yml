@@ -1,0 +1,83 @@
+# biotime-reg en Linux: PostgreSQL + ingesta (83) + API (8083, solo interno).
+#
+#   cp .env.docker.example .env    # y completar las claves
+#   docker compose up -d --build
+#
+# El API no se publica en el host: Horario360 lo alcanza por la red de Docker en
+# http://biotime-reg-api:8083/. Requiere que el stack de Horario360 ya exista.
+name: biotime-reg
+
+x-app: &app
+  build: .
+  image: biotime-reg:local
+  restart: unless-stopped
+  mem_limit: 256m
+  logging: &logging
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+  depends_on:
+    biotime-reg-db: { condition: service_healthy }
+
+services:
+  biotime-reg-db:
+    image: postgres:17-alpine
+    container_name: biotime-reg-db
+    restart: unless-stopped
+    mem_limit: 512m
+    shm_size: 128m
+    logging: *logging
+    command: ["postgres", "-c", "max_connections=50", "-c", "timezone=America/Lima"]
+    environment:
+      POSTGRES_DB: biotime
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env}
+      # Misma codificacion y orden que la base de Windows.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      BIOTIME_REG_PASSWORD: ${BIOTIME_REG_PASSWORD:?falta en .env}
+      BIOTIME_REG_FIX_PASSWORD: ${BIOTIME_REG_FIX_PASSWORD:?falta en .env}
+    ports:
+      # Solo el propio servidor (tunel SSH para consultas).
+      - "127.0.0.1:${PG_LOCAL_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Por TCP: durante la inicializacion el servidor temporal solo usa socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "biotime"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  biotime-reg-ingest:
+    <<: *app
+    container_name: biotime-reg-ingest
+    command: ["ingest"]
+    environment:
+      PG_DSN: postgresql://biotime_reg:${BIOTIME_REG_PASSWORD}@biotime-reg-db:5432/biotime
+      ALLOWED_SNS: ${ALLOWED_SNS:?falta en .env}
+      ALLOWED_SOURCE_IPS: ${ALLOWED_SOURCE_IPS:?falta en .env}
+    ports:
+      # El puerto 83 esta grabado en los equipos: no cambiarlo.
+      - "${INGEST_BIND:-0.0.0.0}:83:83"
+
+  biotime-reg-api:
+    <<: *app
+    container_name: biotime-reg-api
+    command: ["api"]
+    environment:
+      PG_DSN: postgresql://biotime_reg:${BIOTIME_REG_PASSWORD}@biotime-reg-db:5432/biotime
+      PG_FIX_DSN: postgresql://biotime_reg_fix:${BIOTIME_REG_FIX_PASSWORD}@biotime-reg-db:5432/biotime
+      CORRECTIONS_ENABLED: ${CORRECTIONS_ENABLED:-true}
+      JWT_SECRET: ${JWT_SECRET:?falta en .env}
+      API_HOST: 0.0.0.0
+      # Vacio a proposito: las IPs de contenedores cambian y el puerto no se
+      # publica, asi que solo lo alcanza la red de Horario360. Sigue pidiendo JWT.
+      API_ALLOWED_IPS: ""
+    networks: [default, horario360]
+
+networks:
+  horario360:
+    external: true
+    name: ${HORARIO360_NETWORK:-horario360_horario360}
+
+volumes:
+  pgdata:

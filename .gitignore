@@ -23,3 +23,6 @@ docs/referencia-zkteco/
 
 # Logs de los servicios de Windows
 logs/
+
+# Informes de inspección del servidor: contienen IPs y datos internos
+inspeccion-*.txt
