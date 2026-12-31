@@ -26,3 +26,6 @@ logs/
 
 # Informes de inspección del servidor: contienen IPs y datos internos
 inspeccion-*.txt
+
+# Respaldos de la migración: contienen datos personales
+respaldo/
